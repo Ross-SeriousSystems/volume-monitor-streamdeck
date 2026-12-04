@@ -1,0 +1,93 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/layout.json",
+  "id": "HardwareVolume",
+  "items": [
+    {
+      "key": "panel",
+      "type": "pixmap",
+      "rect": [0, 0, 200, 100],
+      "zOrder": 0
+    },
+    {
+      "key": "speaker",
+      "type": "text",
+      "rect": [10, 2, 180, 22],
+      "alignment": "left",
+      "font": { "size": 17, "weight": 650 },
+      "color": "#edf4fb",
+      "text-overflow": "ellipsis",
+      "zOrder": 1,
+      "value": "Hardware Volume"
+    },
+    {
+      "key": "volumeLabel",
+      "type": "text",
+      "rect": [10, 29, 67, 12],
+      "alignment": "left",
+      "font": { "size": 9, "weight": 650 },
+      "color": "#aebdcd",
+      "zOrder": 1,
+      "value": "VOLUME"
+    },
+    {
+      "key": "volume",
+      "type": "text",
+      "rect": [8, 41, 76, 35],
+      "alignment": "left",
+      "font": { "size": 24, "weight": 700 },
+      "color": "#f4f8fb",
+      "zOrder": 1,
+      "value": "—"
+    },
+    {
+      "key": "status",
+      "type": "text",
+      "rect": [10, 80, 72, 15],
+      "alignment": "left",
+      "font": { "size": 9, "weight": 700 },
+      "color": "#aebdcd",
+      "zOrder": 1,
+      "value": "SET CONTROL"
+    },
+    {
+      "key": "leftLabel",
+      "type": "text",
+      "rect": [85, 33, 12, 12],
+      "font": { "size": 11, "weight": 700 },
+      "color": "#b9c8d7",
+      "zOrder": 1,
+      "value": "L"
+    },
+    {
+      "key": "left",
+      "type": "pixmap",
+      "rect": [98, 33, 92, 12],
+      "zOrder": 1
+    },
+    {
+      "key": "rightLabel",
+      "type": "text",
+      "rect": [85, 53, 12, 12],
+      "font": { "size": 11, "weight": 700 },
+      "color": "#b9c8d7",
+      "zOrder": 1,
+      "value": "R"
+    },
+    {
+      "key": "right",
+      "type": "pixmap",
+      "rect": [98, 53, 92, 12],
+      "zOrder": 1
+    },
+    {
+      "key": "source",
+      "type": "text",
+      "rect": [85, 80, 105, 15],
+      "alignment": "right",
+      "font": { "size": 9, "weight": 600 },
+      "color": "#aebdcd",
+      "zOrder": 1,
+      "value": "METER OFF"
+    }
+  ]
+}

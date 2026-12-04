@@ -16,6 +16,9 @@
 #         -> {"cmd":"setdefault","id":"{0.0...}"}
 #         -> {"cmd":"devices"}   -> {"ok":true,"devices":[{"id":..,"name":..},..]}
 #         -> {"cmd":"sessions"}  -> {"ok":true,"sessions":[{"id":..,"app":..,"display":..,"pid":..,"volume":..,"muted":..},..]}
+#         -> {"cmd":"hardwarelist"} / {"cmd":"hardwarestate","ids":[],"meters":[]}
+#         -> {"cmd":"hardwarewrite","id":..,"expectedDb":[],"levelsDb":[]}
+#         -> {"cmd":"endpointwrite","id":..,"expectedVolume":30,"expectedMuted":false,"volume":32}
 #         -> {"cmd":"ping"}      -> {"ok":true,"pong":true}
 #         -> {"cmd":"quit"}
 #
@@ -41,6 +44,7 @@ function Write-Line([string]$s) {
 }
 
 function Write-Json($obj) {
+    if ($null -ne $script:requestId) { $obj['requestId'] = $script:requestId }
     Write-Line ($obj | ConvertTo-Json -Compress -Depth 8)
 }
 
@@ -194,7 +198,8 @@ namespace VolumeMonitorBridge
     {
         [PreserveSig] int GetPeakValue(out float pfPeak);
         [PreserveSig] int GetMeteringChannelCount(out int pnChannelCount);
-        [PreserveSig] int GetChannelsPeakValues(int u32ChannelCount, [Out] float[] afPeakValues);
+        [PreserveSig] int GetChannelsPeakValues(int u32ChannelCount,
+            [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 0)] float[] afPeakValues);
         [PreserveSig] int QueryHardwareSupport(out int pdwHardwareSupportMask);
     }
 
@@ -240,7 +245,7 @@ namespace VolumeMonitorBridge
             }
         }
 
-        private static IMMDeviceEnumerator Enumerator()
+        internal static IMMDeviceEnumerator Enumerator()
         {
             if (_enumerator == null)
             {
@@ -761,7 +766,8 @@ namespace VolumeMonitorBridge
 '@
 
 try {
-    Add-Type -TypeDefinition $coreAudioSource -Language CSharp
+    $hardwareAudioSource = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'hardware-audio.cs')
+    Add-Type -TypeDefinition ($coreAudioSource + "`n" + $hardwareAudioSource) -Language CSharp
 } catch {
     Write-Json @{ ok = $false; event = 'error'; error = ("Add-Type failed: " + $_.Exception.Message) }
     exit 1
@@ -809,11 +815,13 @@ function Show-NotificationToast([string]$ToastTitle, [string]$ToastBody) {
 # ---------------------------------------------------------------------------
 
 function Handle-Request([string]$Line) {
+    $script:requestId = $null
     try {
         $req = $Line | ConvertFrom-Json
     } catch {
         return
     }
+    $script:requestId = $req.requestId
     $cmd = [string]$req.cmd
     switch ($cmd) {
         'ping' {
@@ -848,6 +856,28 @@ function Handle-Request([string]$Line) {
         'sessions' {
             $sessions = [VolumeMonitorBridge.CoreAudio]::GetSessions()
             Write-Json @{ ok = $true; sessions = $sessions }
+        }
+        'hardwarelist' {
+            Write-Json ([VolumeMonitorBridge.HardwareAudio]::Discover())
+        }
+        'hardwarestate' {
+            Write-Json ([VolumeMonitorBridge.HardwareAudio]::Read(
+                [string[]]$req.ids, [string[]]$req.meters))
+        }
+        'hardwarewrite' {
+            Write-Json ([VolumeMonitorBridge.HardwareAudio]::Write(
+                [string]$req.id, [single[]]$req.expectedDb, [single[]]$req.levelsDb))
+        }
+        'endpointwrite' {
+            $changingMute = $req.muted -is [bool]
+            if ($null -eq $req.expectedVolume -or $req.expectedMuted -isnot [bool] -or
+                ($changingMute -eq ($null -ne $req.volume))) {
+                Write-Json @{ ok = $false; error = 'Expected Windows volume, mute state and one change' }
+                return
+            }
+            $value = if ($changingMute) { [int]$req.muted } else { [single]$req.volume }
+            Write-Json ([VolumeMonitorBridge.HardwareAudio]::WriteEndpoint(
+                [string]$req.id, [single]$req.expectedVolume, [bool]$req.expectedMuted, $changingMute, $value))
         }
         'sessvol' {
             $id = [string]$req.id
@@ -898,10 +928,15 @@ if ($Command -eq 'toast') {
 [VolumeMonitorBridge.CoreAudio]::EnsureCom()
 Write-Json @{ event = 'ready' }
 
-while ($true) {
-    $line = [Console]::In.ReadLine()
-    if ($null -eq $line) { break }
-    Handle-Request $line
+try {
+    while ($true) {
+        $line = [Console]::In.ReadLine()
+        if ($null -eq $line) { break }
+        try { Handle-Request $line }
+        catch { Write-Json @{ ok = $false; error = $_.Exception.Message } }
+    }
+} finally {
+    [VolumeMonitorBridge.HardwareAudio]::Dispose()
 }
 
 exit 0

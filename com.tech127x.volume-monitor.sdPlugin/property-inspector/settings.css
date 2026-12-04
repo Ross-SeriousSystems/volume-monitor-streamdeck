@@ -45,6 +45,7 @@ body {
 
 textarea,
 input[type="number"],
+input[type="text"],
 select {
   width: 100%;
   box-sizing: border-box;
@@ -61,6 +62,27 @@ textarea {
   font-family: Consolas, monospace;
 }
 
+input[type="color"] {
+  width: 54px;
+  height: 30px;
+  padding: 2px;
+  background: #2a2d34;
+  border: 1px solid #454a54;
+  border-radius: 4px;
+}
+
+.meter-estimate:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.meter-estimate input {
+  margin: 0;
+  accent-color: #49dcc6;
+}
+
 .sdpi-button {
   background: #3d8bfd;
   color: #fff;
@@ -74,6 +96,11 @@ textarea {
 
 .sdpi-button:hover {
   background: #2f74dd;
+}
+
+.sdpi-button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* Toggle switch */

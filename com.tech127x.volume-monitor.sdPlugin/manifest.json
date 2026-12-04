@@ -52,6 +52,30 @@
       "PropertyInspectorPath": "property-inspector/settings.html"
     },
     {
+      "Icon": "imgs/speaker",
+      "Name": "Hardware Volume",
+      "Controllers": [
+        "Encoder"
+      ],
+      "Encoder": {
+        "layout": "layouts/hardware-volume.json",
+        "TriggerDescription": {
+          "Rotate": "Adjust speaker volume",
+          "Push": "Mute / unmute",
+          "Touch": "Mute / unmute"
+        }
+      },
+      "States": [
+        {
+          "Image": "imgs/speaker"
+        }
+      ],
+      "SupportedInMultiActions": false,
+      "Tooltip": "Control a playback device's Windows volume or a hardware subunit and view stereo peak meters.",
+      "UUID": "com.tech127x.volume-monitor.hardware",
+      "PropertyInspectorPath": "property-inspector/settings.html"
+    },
+    {
       "Icon": "imgs/toggle",
       "Name": "Toggle Audio Device",
       "Controllers": [
@@ -75,11 +99,11 @@
   "Category": "Volume Monitor",
   "CategoryIcon": "imgs/category",
   "CodePath": "plugin.js",
-  "Description": "Real-time master and per-app volume control with automatic knob assignment, volume memory, safe 50% defaults for new apps, and one-tap device switching. Port of the volume-monitor project as a native Stream Deck plugin (no Companion, no Python).",
+  "Description": "Windows master, per-app and hardware subunit volume, with stereo peak metering, per-app volume memory, and one-tap device switching. A native Stream Deck port of Tech127x/volume-monitor.",
   "Name": "Volume Monitor",
   "Icon": "imgs/category",
   "URL": "https://github.com/Tech127x/volume-monitor-streamdeck",
-  "Version": "1.0.0.0",
+  "Version": "1.2.0.0",
   "SDKVersion": 2,
   "Software": {
     "MinimumVersion": "7.1"

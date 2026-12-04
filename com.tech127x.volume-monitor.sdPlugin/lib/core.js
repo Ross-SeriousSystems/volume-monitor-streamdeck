@@ -10,6 +10,7 @@
  *   appknob  (dial)  auto-assigned apps on knobs 2-4 (compaction, grace,
  *                    per-app volume memory, 50% safe default, restore;
  *                    press/tap = mute)
+ *   hardware (dial)  hardware subunit gain, software mute and stereo peaks
  *   toggle   (key)   cycles the default audio device, shows it as title
  *
  * "Tap" = touching the Stream Deck+ touchscreen display above a dial
@@ -22,6 +23,7 @@ const { spawn } = require('node:child_process');
 const { KnobManager } = require('./knob-manager');
 const { VolumeMemory } = require('./volume-memory');
 const { AudioRouter } = require('./audio-router');
+const { HardwareVolume } = require('./hardware-volume');
 const {
   clampVolume,
   normDeviceName,
@@ -35,6 +37,7 @@ const {
 const ACTIONS = {
   MASTER: 'com.tech127x.volume-monitor.master',
   APP_KNOB: 'com.tech127x.volume-monitor.appknob',
+  HARDWARE: 'com.tech127x.volume-monitor.hardware',
   TOGGLE: 'com.tech127x.volume-monitor.toggle',
 };
 
@@ -94,6 +97,16 @@ class VolumeMonitorCore {
 
     this.memory = new VolumeMemory(this.settings, () => this._persistSettings());
     this.knobs = new KnobManager({ firstSlot: APP_SLOT_FIRST, lastSlot: APP_SLOT_LAST });
+    this.hardware = new HardwareVolume({
+      bridge,
+      send: (msg) => this._send(msg),
+      persistMutes: (mutes) => {
+        this.settings.hardwareMutes = mutes;
+        this._persistSettings();
+      },
+      now: this.now,
+      log,
+    });
 
     // Context registries
     this.instances = new Map(); // context -> { action }
@@ -150,6 +163,7 @@ class VolumeMonitorCore {
   stop() {
     if (this._timer) clearInterval(this._timer);
     this._timer = null;
+    this.hardware.stop();
   }
 
   // ------------------------------------------------------------------
@@ -186,7 +200,14 @@ class VolumeMonitorCore {
         this._onSendToPlugin(msg);
         break;
       case 'propertyInspectorDidAppear':
-        this._pushStateToInspector(msg.context);
+        if (msg.action === ACTIONS.HARDWARE) {
+          this.hardware.inspect(msg.context).catch((err) => this._log('warn', err.message));
+        } else {
+          this._pushStateToInspector(msg.context);
+        }
+        break;
+      case 'propertyInspectorDidDisappear':
+        this.hardware.closeInspector(msg.context);
         break;
       default:
         break;
@@ -218,6 +239,8 @@ class VolumeMonitorCore {
       this._pushAppFeedback(context, slot, stream);
       // Kick a poll so the new knob fills immediately.
       this.tick().catch((err) => this._log('error', 'willAppear tick failed:', err));
+    } else if (action === ACTIONS.HARDWARE) {
+      this.hardware.appear(context, msg.payload?.settings || {});
     } else if (action === ACTIONS.TOGGLE) {
       this.toggleContexts.add(context);
       this._pushToggleTitle(context, this.lastMaster);
@@ -227,6 +250,7 @@ class VolumeMonitorCore {
 
   _onWillDisappear(msg) {
     const context = msg.context;
+    if (this.instances.get(context)?.action === ACTIONS.HARDWARE) this.hardware.disappear(context);
     this.instances.delete(context);
     this.masterContexts.delete(context);
     this.appKnobContexts.delete(context);
@@ -251,6 +275,8 @@ class VolumeMonitorCore {
       this._rotateMaster(msg.context, ticks);
     } else if (msg.action === ACTIONS.APP_KNOB) {
       this._rotateAppKnob(msg.context, ticks);
+    } else if (msg.action === ACTIONS.HARDWARE) {
+      this.hardware.rotate(msg.context, ticks);
     }
   }
 
@@ -259,6 +285,8 @@ class VolumeMonitorCore {
       this._toggleMasterMute();
     } else if (msg.action === ACTIONS.APP_KNOB) {
       this._toggleAppMute(msg.context);
+    } else if (msg.action === ACTIONS.HARDWARE) {
+      this.hardware.toggleMute(msg.context);
     }
   }
 
@@ -272,6 +300,8 @@ class VolumeMonitorCore {
       this._toggleMasterMute();
     } else if (msg.action === ACTIONS.APP_KNOB) {
       this._toggleAppMute(msg.context);
+    } else if (msg.action === ACTIONS.HARDWARE) {
+      this.hardware.toggleMute(msg.context);
     }
   }
 
@@ -283,6 +313,7 @@ class VolumeMonitorCore {
 
   _onGlobalSettings(settings) {
     if (!settings || typeof settings !== 'object') return;
+    const savedHardwareMutes = settings.hardwareMutes || {};
     this.settings = Object.assign({}, this.settings, settings);
     if (!this.settings.volumeMemory) this.settings.volumeMemory = {};
     if (!this.settings.knobSlots) this.settings.knobSlots = {};
@@ -291,8 +322,14 @@ class VolumeMonitorCore {
       // First load: mark ready and write the merged view back once. Until
       // this point every persist is suppressed, so the plugin can never
       // clobber the user's stored settings with its startup defaults.
+      this.hardware.loadMutes(savedHardwareMutes);
       this._settingsLoaded = true;
       this._persistSettings();
+    } else {
+      this.settings.hardwareMutes = this.hardware.mutes;
+      if (JSON.stringify(savedHardwareMutes) !== JSON.stringify(this.hardware.mutes)) {
+        this._persistSettings();
+      }
     }
     this._log('info', 'global settings applied:', {
       excludeApps: this.settings.excludeApps,
@@ -304,6 +341,9 @@ class VolumeMonitorCore {
 
   _onActionSettings(msg) {
     const settings = (msg.payload && msg.payload.settings) || {};
+    if (msg.action === ACTIONS.HARDWARE && this.instances.has(msg.context)) {
+      this.hardware.configure(msg.context, settings);
+    }
     if (msg.action === ACTIONS.APP_KNOB && settings.knob) {
       const slot = Number(settings.knob);
       if (slot >= APP_SLOT_FIRST && slot <= APP_SLOT_LAST) {
@@ -319,6 +359,13 @@ class VolumeMonitorCore {
   async _onSendToPlugin(msg) {
     const payload = (msg && msg.payload) || {};
     const context = msg.context;
+    if (msg.action === ACTIONS.HARDWARE || this.instances.get(context)?.action === ACTIONS.HARDWARE) {
+      if (payload.type === 'getState' || payload.type === 'refresh') {
+        try { await this.hardware.inspect(context, payload.type === 'refresh'); }
+        catch (err) { this._log('warn', err.message); }
+      }
+      return;
+    }
     if (payload.type === 'refresh') {
       await this.tick();
       this._pushStateToInspector(context);
