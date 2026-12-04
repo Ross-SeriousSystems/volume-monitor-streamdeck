@@ -7,6 +7,11 @@
  * Requires the bundled Node runtime (WebSocket behind the experimental
  * flag on Node <22):
  *   node --experimental-websocket tests/integration.mjs
+ *   node tests/integration.mjs --hardware Front "Monitors (Realtek(R) Audio)"
+ *   node tests/integration.mjs --windows-volume "Speakers (Realtek(R) Audio)"
+ *
+ * Hardware mode reads the live bridge through the normal action and inspector
+ * entry points. It does not simulate user input that writes to a control.
  */
 'use strict';
 
@@ -151,6 +156,41 @@ class WsServer {
 
 // ---------------------------------------------------------------------------
 
+async function testHardware(server, name, endpoint, windowsVolume) {
+  const action = 'com.tech127x.volume-monitor.hardware';
+  const context = 'IT-H';
+  const hardwareEvent = (event, payload = {}) => server.send({ event, context, action, payload });
+  const feedback = (m) => m.event === 'setFeedback' && m.context === context;
+  hardwareEvent('willAppear', { settings: {} });
+  hardwareEvent('sendToPlugin', { type: 'getState' });
+  const catalog = await server.waitFor((m) => m.context === context && m.payload?.type === 'hardwareCatalog',
+    10000, 'hardware catalog');
+  const controls = catalog.payload.controls.filter((control) =>
+    (control.kind === 'endpoint') === windowsVolume &&
+    control.pairs.length && (!name || control.name === name) && (!endpoint || control.endpoint === endpoint));
+  if (!controls.length) throw new Error('No matching subunit with an endpoint stereo meter pair');
+  const control = controls[0];
+  hardwareEvent('didReceiveSettings', {
+    settings: { subunitId: control.id, meterPair: control.pairs[0].id, speakerName: 'Hardware integration' },
+  });
+  const panel = await server.waitFor((m) => feedback(m) && m.payload.panel, 5000, 'hardware panel');
+  check('hardware sends its touchscreen panel', panel.payload.panel.startsWith('data:image/png;base64,'));
+  const volume = await server.waitFor((m) => feedback(m) && /^\d+%$/.test(m.payload.volume), 8000, 'native hardware volume');
+  check(windowsVolume ? 'dial reads the Windows volume' : 'hardware reads the native subunit volume',
+    /^\d+%$/.test(volume.payload.volume), volume.payload.volume);
+  if (windowsVolume) {
+    await server.waitFor((m) => feedback(m) && m.payload.status?.value === 'WINDOWS', 8000, 'Windows volume label');
+    check('the dial identifies the Windows device volume', true);
+  }
+  const source = await server.waitFor((m) => feedback(m) && m.payload.source === 'ENDPOINT SIGNAL',
+    8000, 'real endpoint meter source');
+  check('hardware identifies the measured endpoint source', source.payload.source === 'ENDPOINT SIGNAL');
+  const fields = Object.assign({}, ...server.messages.filter(feedback).map((m) => m.payload));
+  check('hardware sends both stereo meter images', [fields.left, fields.right].every((value) =>
+    value?.startsWith('data:image/png;base64,')));
+  hardwareEvent('willDisappear');
+}
+
 async function main() {
   console.log('Volume Monitor integration test (real plugin + real audio bridge)\n');
 
@@ -182,6 +222,25 @@ async function main() {
       payload: { settings: { excludeApps: ['svchost', 'audiodg', 'background', 'system sounds'], defaultVolume: 50, pollInterval: 100, notifyOnSwitch: true } },
     });
 
+    if (process.argv[2] === '--hardware') {
+      await testHardware(server, process.argv[3], process.argv[4], false);
+    } else if (process.argv[2] === '--windows-volume') {
+      await testHardware(server, undefined, process.argv[3], true);
+    } else {
+      await testExistingActions(server, child);
+    }
+  } finally {
+    server.socket?.destroy();
+    child.kill();
+    await server.close();
+  }
+
+  if (errLog) console.log('plugin stderr:', errLog.slice(0, 500));
+  console.log('\n' + (failed === 0 ? 'ALL TESTS PASSED' : failed + ' TEST(S) FAILED') + `  (${passed} passed, ${failed} failed)`);
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+async function testExistingActions(server, child) {
     // 3. willAppear master -> real audio feedback
     server.send({ event: 'willAppear', action: 'com.tech127x.volume-monitor.master', context: 'IT-M', payload: { settings: {} } });
     const fb1 = await server.waitFor(
@@ -219,15 +278,6 @@ async function main() {
     server.send({ event: 'dialUp', action: 'com.tech127x.volume-monitor.master', context: 'IT-M', payload: {} });
     await sleep(200);
     check('plugin alive after dialUp', child.exitCode == null, 'exitCode=' + child.exitCode);
-  } finally {
-    child.kill();
-    server.close();
-    await sleep(200);
-  }
-
-  if (errLog) console.log('plugin stderr:', errLog.slice(0, 500));
-  console.log('\n' + (failed === 0 ? 'ALL TESTS PASSED' : failed + ' TEST(S) FAILED') + `  (${passed} passed, ${failed} failed)`);
-  process.exit(failed === 0 ? 0 : 1);
 }
 
 main().catch((err) => {

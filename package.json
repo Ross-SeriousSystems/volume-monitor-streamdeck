@@ -2,7 +2,8 @@
   "name": "volume-monitor-streamdeck",
   "private": true,
   "scripts": {
-    "package": "streamdeck pack com.tech127x.volume-monitor.sdPlugin"
+    "package": "streamdeck pack com.tech127x.volume-monitor.sdPlugin",
+    "test": "node tests/harness.mjs && node --test tests/hardware.test.mjs tests/inspector.test.mjs"
   },
   "devDependencies": {
     "@elgato/cli": "1.10.0"

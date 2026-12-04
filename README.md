@@ -14,6 +14,8 @@ Real-time audio control at your fingertips:
 - **Per-app volume knobs** — every playing app gets its own knob,
   automatically. Apps remember their volume; brand-new apps start at a safe
   **24%**; close an app and the remaining knobs compact left.
+- **Hardware Volume dial** — independently adjusts a Windows audio hardware
+  subunit, with stereo peak LEDs and software mute.
 - **Device toggle button** — cycles your audio output devices and shows the
   current one as the title, with a Windows toast on switch.
 
@@ -60,6 +62,7 @@ The package contains these actions:
 | ------ | -------- | ------------ |
 | **Master Volume** | Stream Deck+ dial | Shows the current device and volume. Rotate = volume, press or tap = mute. |
 | **App Volume Knob** | Stream Deck+ dial (up to 3) | Auto-assigns a playing app. Rotate = that app's volume, press or tap = mute that app. |
+| **Hardware Volume** | Stream Deck+ dial | Controls a playback device's Windows volume or one hardware subunit, with a selected stereo endpoint channel pair. |
 | **Toggle Audio Device** | Stream Deck keypad button | Cycles to the next output device; the title shows the current device. |
 
 The three app knobs map to knob slots 2–4. Set a fixed slot in the action's
@@ -125,6 +128,40 @@ Deck. This installs the unpacked development folder rather than the packaged
 - Uses the per-user `IPolicyConfig.SetDefaultEndpoint` API — **no admin
   rights needed** (same mechanism as SoundSwitch).
 
+### Hardware Volume dial
+
+1. Add a Hardware Volume action for each speaker system. Choose its **Volume
+   control** in the property inspector. Windows groups controls by endpoint,
+   so both controls for a shared quad setup may appear under one endpoint.
+   Some adapters also expose master or input controls in that list.
+2. Set the speaker name, meter colour and increment. The default increment is
+   2 percentage points per detent. The percentage represents the position
+   within the driver's dB range, with the loudest channel setting the displayed
+   position for an unbalanced pair.
+3. Choose the confirmed left/right **Meter channels** for this speaker or leave
+   the meter off. For a quad endpoint with mask `0x33`, Windows exposes
+   **Front left / right** and **Back left / right**. The driver's hardware
+   subunit name can use a different speaker label.
+4. Save the dial. Binding a control, loading a profile and reconnecting only
+   read its current levels. Turn to adjust, or press or tap to apply the
+   minimum dB setting as software mute. Press or tap again to restore the
+   exact prior channel levels. The attainable mute depth depends on the driver.
+   External adjustments take priority over stored mute state.
+
+To add a dial for the entire output, choose **Windows volume (device master)**
+under the playback device's name. For example, choose this entry under
+**Speakers (Realtek(R) Audio)** to use its Windows slider percentage and mute
+state. The binding follows the device ID through renames. The existing
+**Master Volume** action follows the current Windows default output.
+
+**Endpoint signal** shows measured peaks for the selected channels on the
+shared render endpoint. The LED meters show instantaneous levels in dBFS
+with peak hold. **Est. output** applies each channel's read-back hardware gain
+to a verified pre-control measurement using `peak × 10^(dB / 20)`. The
+estimate is off by default. Use the attenuation check below and confirm the
+physical channel mapping before enabling it. The confirmation is tied to
+the selected control, endpoint format, channel pair and gain ranges.
+
 ---
 
 ## Configuration (property inspector)
@@ -156,15 +193,19 @@ com.tech127x.volume-monitor.sdPlugin/
 ├── manifest.json                # SDK 2, Nodejs 24, SD 7.1+, Windows 10+
 ├── plugin.js                    # entry: raw websocket, argv -port/-pluginUUID/-registerEvent
 ├── audio-bridge.ps1             # Windows Core Audio bridge (C# via Add-Type, C# 5)
+├── hardware-audio.cs            # DeviceTopology and endpoint meter interop
 ├── lib/
 │   ├── core.js                  # event dispatch, polling, feedback, restore logic
 │   ├── audio-router.js          # optional Elgato audio router client (names + icons)
 │   ├── bridge.js                # spawns/manages audio-bridge.ps1 (line JSON protocol)
+│   ├── hardware-volume.js       # independent subunit dials and input scheduling
+│   ├── hardware-meter.js        # channel mapping, meter ballistics and LED rendering
 │   ├── knob-manager.js          # slot assignment, compaction, 500ms grace
 │   ├── volume-memory.js         # per-app volume memory in globalSettings
 │   ├── device-utils.js          # normalization, exclusions, disambiguation
 │   └── log.js                   # append-only log under %TEMP%
 ├── imgs/                        # handwritten SVGs + generated PNGs
+├── layouts/                     # hardware dial touch strip layout
 └── property-inspector/          # settings.html/.js/.css
 tools/
 ├── make-icons.mjs               # zero-dep SVG→PNG rasterizer + PNG encoder
@@ -189,6 +230,10 @@ and exposes a **line-delimited JSON protocol** on stdin/stdout:
 -> {"cmd":"sessstate","id":"floorp|{guid}"}  read one session's volume/mute
 -> {"cmd":"sessmute","id":"floorp|{guid}","muted":true}
 -> {"cmd":"setdefault","id":"{0.0...}"}  switch default endpoint (IPolicyConfig)
+-> {"cmd":"hardwarelist"}               discover volume subunits and endpoint meter formats
+-> {"cmd":"hardwarestate","ids":[],"meters":[]}  batch dB levels and endpoint peaks
+-> {"cmd":"hardwarewrite","id":"…","expectedDb":[],"levelsDb":[]}  guarded subunit write
+-> {"cmd":"endpointwrite","id":"…","expectedVolume":30,"expectedMuted":false,"volume":32}  guarded Windows volume write
 -> {"cmd":"ping"} / {"cmd":"quit"}
 ```
 
@@ -197,6 +242,11 @@ The C# side declares the COM interfaces by hand (`IMMDeviceEnumerator`,
 `IAudioSessionEnumerator`, `IAudioSessionControl`, `ISimpleAudioVolume`,
 `IPolicyConfig`) and is written in **C# 5** so the PowerShell 5.1
 `Add-Type` compiler accepts it.
+
+The same process compiles the bundled hardware interop and uses
+`IDeviceTopology` and `IPart` to activate `IAudioVolumeLevel` controls. Request
+IDs keep timed-out replies from being matched to later requests. Scripts
+that omit the ID can still read the line protocol sequentially.
 
 Session identification note: `IAudioSessionControl2` (process ids, instance
 identifiers) is not exposed by the cross-process session controls on this
@@ -284,9 +334,8 @@ node tools/make-icons.mjs --check
 # 2. Bridge sanity check against real Windows audio (~0.5s)
 powershell -ExecutionPolicy Bypass -File tools\test-bridge.ps1
 
-# 3. Headless harness: simulates willAppear/dialRotate/keyDown on the
-#    knob manager with a fake websocket + fake audio backend
-node tests\harness.mjs
+# 3. Headless action, bridge and meter tests with fake audio backends
+npm test
 
 # 4. Integration test: runs the REAL plugin.js + REAL audio bridge against
 #    a minimal Stream Deck websocket server (changes real volume +-2% and
@@ -295,6 +344,40 @@ node --experimental-websocket tests\integration.mjs
 ```
 
 Logs go to `%TEMP%\volume-monitor-streamdeck.log`.
+
+### Hardware validation
+
+Use the Windows desktop account that runs Stream Deck. Discovery and sampling
+are read-only. Select the endpoint and subunit by exact name or ID. The examples
+use names from a Realtek quadraphonic setup.
+
+```powershell
+.\tools\validate-hardware.ps1
+.\tools\validate-hardware.ps1 -Endpoint 'Monitors (Realtek(R) Audio)' -Subunit Front -Samples 100
+node tests/integration.mjs --hardware Front 'Monitors (Realtek(R) Audio)'
+```
+
+`-CheckControl` explicitly lowers the selected control by up to 12 dB,
+checks the other subunits and the current endpoint master, and restores the
+original channel levels. `-CheckMinimum` exercises the driver's minimum and
+then restores it. Run write checks when a brief volume change is acceptable.
+
+For a measurement-point check, play a steady stereo test signal at a
+comfortable level through the existing quad endpoint with APO active.
+Identify which speaker each channel pair feeds using left/right cues.
+These example commands use mask `0x33` and the confirmed pair mappings.
+
+```powershell
+.\tools\validate-hardware.ps1 -Endpoint 'Monitors (Realtek(R) Audio)' -Subunit Front -Channels 0,1 -ProbeAttenuation
+.\tools\validate-hardware.ps1 -Endpoint 'Monitors (Realtek(R) Audio)' -Subunit Side -Channels 2,3 -ProbeAttenuation
+```
+
+Enable **Estimate output from hardware gain** only when the probe reports
+a pre-control candidate and the intended speaker physically follows that
+subunit. Leave it off if the peaks already track the attenuation or the
+result is inconclusive. On the Stream Deck+, verify each dial's press, touch,
+meter readability, and practical silence at software mute. The script uses
+endpoint peaks and leaves speaker configuration and APO settings untouched.
 
 ### Troubleshooting
 

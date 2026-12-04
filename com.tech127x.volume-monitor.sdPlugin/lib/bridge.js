@@ -30,7 +30,8 @@ class AudioBridge {
     this.log = log;
     this.proc = null;
     this.buffer = '';
-    this.pending = []; // FIFO of { resolve } waiting for response lines
+    this.pending = new Map();
+    this.nextRequestId = 0;
     this._readyPromise = null;
     this._resolveReady = null;
     this._readyDone = false;
@@ -58,12 +59,13 @@ class AudioBridge {
       });
       this._spawn();
       // The Add-Type C# compile can take a few seconds on cold start.
-      setTimeout(() => {
+      const timeout = setTimeout(() => {
         if (this.proc && !this._readyDone) {
           this._log('warn', 'bridge ready timeout, continuing anyway');
           this._resolveReady();
         }
       }, READY_TIMEOUT_MS);
+      this._readyPromise.then(() => clearTimeout(timeout));
     });
     return this._startPromise;
   }
@@ -79,6 +81,10 @@ class AudioBridge {
       );
       this.proc = ps;
       ps.stdout.on('data', (d) => this._onData(d));
+      ps.stdin.on('error', (err) => {
+        this._log('error', 'bridge stdin failed:', err.message);
+        this._failPending('bridge stdin failed');
+      });
       ps.stderr.on('data', (d) => {
         const s = String(d).trim();
         if (s) this._log('debug', 'bridge stderr:', s);
@@ -91,10 +97,12 @@ class AudioBridge {
         if (this._resolveReady) this._resolveReady();
       });
       ps.on('exit', (code) => {
+        if (this.proc !== ps) return;
         this._log('warn', 'audio bridge exited, code', code);
         this._failPending('bridge exited');
         this.proc = null;
         this._startPromise = null;
+        if (this._resolveReady) this._resolveReady();
       });
     } catch (err) {
       this._log('error', 'bridge start failed:', err.message);
@@ -128,43 +136,50 @@ class AudioBridge {
       if (this._resolveReady) this._resolveReady();
       return;
     }
-    const w = this.pending.shift();
-    if (w) w.resolve(msg || { ok: false, error: 'empty bridge response' });
-    else this._log('debug', 'unexpected bridge line:', line.slice(0, 200));
+    const id = msg && msg.requestId;
+    const waiter = this.pending.get(id);
+    if (!waiter) {
+      this._log('debug', 'unexpected or expired bridge response:', line.slice(0, 200));
+      return;
+    }
+    this.pending.delete(id);
+    clearTimeout(waiter.timeout);
+    waiter.resolve(msg);
   }
 
   _failPending(reason) {
-    while (this.pending.length) {
-      const w = this.pending.shift();
-      w.resolve({ ok: false, error: reason });
+    for (const waiter of this.pending.values()) {
+      clearTimeout(waiter.timeout);
+      waiter.resolve({ ok: false, error: reason });
     }
+    this.pending.clear();
   }
 
   /**
    * Send one protocol command and resolve with its parsed response.
-   * Requests are strictly serialized (the bridge answers one line at a time).
+   * The bridge handles one line at a time and echoes the request ID.
    */
   request(cmd, body) {
-    const self = this;
     return new Promise((resolve) => {
-      const waiter = { resolve };
       const run = () => {
-        self.pending.push(waiter);
-        self._write(Object.assign({ cmd }, body || {}));
-        setTimeout(() => {
-          const i = self.pending.indexOf(waiter);
-          if (i >= 0) {
-            self.pending.splice(i, 1);
-            resolve({ ok: false, error: 'bridge request timeout: ' + cmd });
-          }
+        const requestId = ++this.nextRequestId;
+        const timeout = setTimeout(() => {
+          this.pending.delete(requestId);
+          resolve({ ok: false, error: 'bridge request timeout: ' + cmd });
         }, REQUEST_TIMEOUT_MS);
+        this.pending.set(requestId, { resolve, timeout });
+        if (!this._write({ ...body, cmd, requestId })) {
+          this.pending.delete(requestId);
+          clearTimeout(timeout);
+          resolve({ ok: false, error: 'bridge stdin not writable' });
+        }
       };
-      if (self.proc) {
+      if (this.proc && this._readyDone) {
         run();
       } else {
         // First use (or after a crash): wait for the ready handshake first.
-        self.start().then(() => {
-          if (self.proc) run();
+        this.start().then(() => {
+          if (this.proc) run();
           else resolve({ ok: false, error: 'bridge not running' });
         });
       }
@@ -174,12 +189,14 @@ class AudioBridge {
   _write(obj) {
     if (!this.proc || !this.proc.stdin.writable) {
       this._log('warn', 'bridge stdin not writable');
-      return;
+      return false;
     }
     try {
       this.proc.stdin.write(JSON.stringify(obj) + '\n');
+      return true;
     } catch (err) {
       this._log('error', 'bridge write failed:', err.message);
+      return false;
     }
   }
 
@@ -247,6 +264,22 @@ class AudioBridge {
   async setDefault(id) {
     const r = await this.request('setdefault', { id });
     return { ok: !!r.ok, error: r.error };
+  }
+
+  hardwareList() {
+    return this.request('hardwarelist');
+  }
+
+  hardwareState(ids, meters) {
+    return this.request('hardwarestate', { ids, meters });
+  }
+
+  hardwareWrite(id, expectedDb, levelsDb) {
+    return this.request('hardwarewrite', { id, expectedDb, levelsDb });
+  }
+
+  endpointWrite(id, expected, change) {
+    return this.request('endpointwrite', { id, expectedVolume: expected.volume, expectedMuted: expected.muted, ...change });
   }
 }
 
